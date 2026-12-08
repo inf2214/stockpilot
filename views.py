@@ -1,9 +1,12 @@
-from rest_framework import viewsets, permissions
+from rest_framework import viewsets, permissions,status
+from rest_framework.response import Response
+from django.core.exceptions import ValidationError
 from .models import Category, Supplier, Product, StockMovement
 from .serializers import (
     CategorySerializer, SupplierSerializer,
     ProductSerializer, StockMovementSerializer
 )
+from .services import register_movement, InsufficientStockError
 
 class CategoryViewSet(viewsets.ModelViewSet):
     queryset = Category.objects.all()
@@ -32,9 +35,37 @@ class StockMovementViewSet(viewsets.ModelViewSet):
     serializer_class = StockMovementSerializer
     filterset_fields = ['product', 'movement_type']
 
-    # Asigna automáticamente el usuario que hace la petición al crear el movimiento.
-    def perform_create(self, serializer):
-        serializer.save(user=self.request.user)
-
-    # Los movimientos son inmutables. Deshabilitamos la actualización y el borrado.
+    # Los movimientos son inmutables: solo GET y POST.
     http_method_names = ['get', 'post', 'head', 'options']
+
+    def create(self, request, *args, **kwargs):
+        """
+        Sobrescribe el create() por defecto para delegar la creación
+        al servicio transaccional, que también actualiza el stock.
+        """
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            movement = register_movement(
+                product_id=serializer.validated_data['product'].id,
+                user=request.user,
+                movement_type=serializer.validated_data['movement_type'],
+                quantity=serializer.validated_data['quantity'],
+                unit_price=serializer.validated_data['unit_price'],
+                reference=serializer.validated_data.get('reference'),
+                notes=serializer.validated_data.get('notes'),
+            )
+        except InsufficientStockError as exc:
+            return Response(
+                {"detail": str(exc)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        except ValidationError as exc:
+            return Response(
+                {"detail": exc.messages},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        output_serializer = self.get_serializer(movement)
+        return Response(output_serializer.data, status=status.HTTP_201_CREATED)
