@@ -44,3 +44,27 @@ class StockMovementSerializer(serializers.ModelSerializer):
             'notes', 'created_at'
         ]
         read_only_fields = ['user'] # El usuario se asigna automáticamente
+        
+class LowStockProductSerializer(ProductSerializer):
+    """
+    Serializer para el endpoint de alertas.
+    Extiende ProductSerializer con campos calculados de criticidad.
+    """
+    deficit = serializers.IntegerField(read_only=True)  # viene de la anotación en la query
+    severity = serializers.SerializerMethodField()
+
+    class Meta(ProductSerializer.Meta):
+        fields = ProductSerializer.Meta.fields + ['deficit', 'severity']
+
+    def get_severity(self, obj):
+        """
+        Clasifica la criticidad del producto:
+        - CRITICAL: stock agotado (0 unidades). No se puede vender nada.
+        - HIGH: stock en o por debajo de la mitad del mínimo. Urgente.
+        - MEDIUM: stock por debajo del mínimo pero por encima de la mitad. Advertencia.
+        """
+        if obj.stock_current == 0:
+            return 'CRITICAL'
+        if obj.stock_current <= obj.stock_minimum * 0.5:
+            return 'HIGH'
+        return 'MEDIUM'
